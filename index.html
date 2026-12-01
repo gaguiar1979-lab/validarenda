@@ -1666,14 +1666,22 @@ Tipos válidos: fontes: emprego_formal, prolabore, informal_extrato, autonomo, a
       }
       return txt;
     };
-    // se a conexão cair no meio da resposta, tenta mais uma vez sozinho (resposta pela metade não vira relatório nem vai para o cache)
+    // se a conexão cair no meio da resposta (ou network error), tenta até 3 vezes
     const streamCallR=async(...a)=>{
-      try{return await streamCall(...a);}
-      catch(e1){
-        if(!String(e1.message).startsWith(RESP_INCOMPLETA))throw e1;
-        console.warn('Resposta incompleta, tentando de novo:',e1.message);
-        return await streamCall(...a);
+      let lastErr;
+      for(let t=0;t<3;t++){
+        try{return await streamCall(...a);}
+        catch(e1){
+          lastErr=e1;
+          const msg=String(e1.message);
+          // Só retentar em erros de rede/conexão — erros de API (Anthropic 4xx/5xx) não adiantam retry
+          const retryable=msg.startsWith(RESP_INCOMPLETA)||msg.toLowerCase().includes('network')||msg.toLowerCase().includes('failed to fetch')||msg.toLowerCase().includes('load failed');
+          if(!retryable)throw e1;
+          console.warn(`Tentativa ${t+1}/3 falhou (${msg}), aguardando ${(t+1)*3}s...`);
+          await new Promise(r=>setTimeout(r,(t+1)*3000));
+        }
       }
+      throw lastErr;
     };
 
     // Assume controle do label de progresso (cancela o intervalo automático)

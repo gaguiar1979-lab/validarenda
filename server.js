@@ -221,7 +221,7 @@ app.post('/api/analyze-stream', (req, res) => {
     res.write(': aguardando Anthropic\n\n');
     const keepAlive = setInterval(() => {
       if (!res.writableEnded) res.write(': ping\n\n');
-    }, 20000);
+    }, 10000);
 
     const apiReq = https.request({
       hostname: 'api.anthropic.com',
