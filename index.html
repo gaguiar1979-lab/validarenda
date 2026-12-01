@@ -1627,6 +1627,7 @@ Retorne SOMENTE este JSON sem markdown. REGRAS DE CONCISÃO OBRIGATÓRIAS:
 Tipos válidos: fontes: emprego_formal, prolabore, informal_extrato, autonomo, aluguel, aposentadoria, pensao, outros | probabilidadeInadimplencia: baixa, media, alta, muito_alta | nivel risco: baixo, medio, alto, muito_alto`;
     // === ANÁLISE COM ANTHROPIC — suporte automático a múltiplos lotes ===
     // Helper: faz uma chamada streaming e retorna o texto completo gerado pela IA
+    const RESP_INCOMPLETA='A resposta da IA chegou incompleta (a conexão caiu no meio).';
     const streamCall=async(cont,sysP,maxTok,timeoutMs,model)=>{
       const ac=new AbortController();
       const at=setTimeout(()=>ac.abort(),timeoutMs||360000);
@@ -1636,25 +1637,42 @@ Tipos válidos: fontes: emprego_formal, prolabore, informal_extrato, autonomo, a
       catch(fe){clearTimeout(at);throw new Error(fe.name==='AbortError'?'Tempo limite atingido (análise demorou muito). Tente novamente ou reduza o número de documentos.':fe.message);}
       if(!r2.ok){clearTimeout(at);const er=await r2.json().catch(()=>({}));throw new Error(er.error?.message||`Erro HTTP ${r2.status}`);}
       const rd=r2.body.getReader();const dc=new TextDecoder();
-      let sb='',txt='',fb='';
-      while(true){
-        const{done,value}=await rd.read();if(done)break;
-        const ch=dc.decode(value,{stream:true});fb+=ch;sb+=ch;
-        const ln=sb.split('\n');sb=ln.pop();
-        for(const l of ln){
-          if(!l.startsWith('data: '))continue;
-          const js=l.slice(6).trim();if(!js||js==='[DONE]')continue;
-          try{const ev=JSON.parse(js);if(ev.type==='content_block_delta'&&ev.delta?.type==='text_delta')txt+=ev.delta.text;else if(ev.type==='error')throw new Error(ev.error?.message||'Erro da API');}
-          catch(pe){if(pe.message&&!pe.message.includes('JSON'))throw pe;}
+      let sb='',txt='',fb='',fim=false,parada=null;
+      try{
+        while(true){
+          const{done,value}=await rd.read();if(done)break;
+          const ch=dc.decode(value,{stream:true});fb+=ch;sb+=ch;
+          const ln=sb.split('\n');sb=ln.pop();
+          for(const l of ln){
+            if(!l.startsWith('data: '))continue;
+            const js=l.slice(6).trim();if(!js||js==='[DONE]')continue;
+            let ev;try{ev=JSON.parse(js);}catch(_){continue;}
+            if(ev.type==='content_block_delta'&&ev.delta?.type==='text_delta')txt+=ev.delta.text;
+            else if(ev.type==='message_delta'&&ev.delta?.stop_reason)parada=ev.delta.stop_reason;
+            else if(ev.type==='message_stop')fim=true;
+            else if(ev.type==='error')throw new Error(ev.error?.message||'Erro da API');
+          }
         }
-      }
+      }catch(se){clearTimeout(at);if(se.name==='AbortError')throw new Error('Tempo limite atingido (análise demorou muito). Tente novamente ou reduza o número de documentos.');if(txt)throw new Error(RESP_INCOMPLETA+' ('+se.message+')');throw se;}
       clearTimeout(at);
+      // resposta cortada: a conexão caiu antes do fim ou o limite de tokens acabou — não tenta "consertar" um relatório pela metade
+      if(parada==='max_tokens')console.warn('⚠️ Resposta da IA bateu no limite de tokens; o JSON será fechado automaticamente');
+      if(txt&&!fim)throw new Error(RESP_INCOMPLETA);
       if(!txt){
         console.error('RESPOSTA BRUTA:',fb.substring(0,800));
         try{const eo=JSON.parse(fb);if(eo.error?.message)throw new Error('Anthropic: '+eo.error.message);}catch(pe){if(pe.message.startsWith('Anthropic:'))throw pe;}
         throw new Error('A IA não retornou resposta. Detalhes no console (F12). Tente novamente.');
       }
       return txt;
+    };
+    // se a conexão cair no meio da resposta, tenta mais uma vez sozinho (resposta pela metade não vira relatório nem vai para o cache)
+    const streamCallR=async(...a)=>{
+      try{return await streamCall(...a);}
+      catch(e1){
+        if(!String(e1.message).startsWith(RESP_INCOMPLETA))throw e1;
+        console.warn('Resposta incompleta, tentando de novo:',e1.message);
+        return await streamCall(...a);
+      }
     };
 
     // Assume controle do label de progresso (cancela o intervalo automático)
@@ -1666,7 +1684,7 @@ Tipos válidos: fontes: emprego_formal, prolabore, informal_extrato, autonomo, a
     if(pdfPagesTotal<=MAX_PAGES_PER_BATCH){
       // LOTE ÚNICO — chamada direta (comportamento padrão)
       document.getElementById('progressLabel').textContent='Gerando laudo...';
-      raw=await streamCall(contentParts,systemPrompt,32000,360000);
+      raw=await streamCallR(contentParts,systemPrompt,32000,360000);
 
     }else{
       // MÚLTIPLOS LOTES — extrai dados brutos de cada lote, depois sintetiza tudo
@@ -1775,7 +1793,7 @@ Retorne JSON sem markdown:
               fPartes.push(`[ARQUIVO ${fg.fileName} PARTE ${li+1}: SCAN DE ALTA RESOLUÇÃO — ~${Math.round(tokensEstimados/1000)}k tokens estimados, ultrapassa o limite do modelo. Reexporte o extrato em resolução menor (ex: PDF digital do app do banco, não foto/scan) ou divida em arquivos de até 5 páginas.]`);
               continue;
             }
-            const extRaw=await streamCall(loteConteudo,sysExt,16000,240000,'claude-sonnet-5-5');
+            const extRaw=await streamCallR(loteConteudo,sysExt,16000,240000,'claude-sonnet-5-5');
             fPartes.push(extRaw);
             console.log(`✅ ${fg.fileName} parte ${li+1}/${fLotes.length} extraída`);
           }
@@ -1860,7 +1878,7 @@ Retorne JSON sem markdown:
       const remListados=[...remSet.entries()].filter(([,n])=>n>=1).map(([r,n])=>`- ${r} (${n} ocorrência${n>1?'s':''})`).join('\n');
 
       const msgSintese=`ATENÇÃO: Esta análise foi realizada em ${extrTxt.length} ARQUIVO(S) (total de ~${pdfPagesTotal} páginas estimadas de PDF). Os dados brutos extraídos de cada arquivo são:\n\n${extrTxt.join('\n\n')}\n\n${ctxCliente.text}\n\n===INSTRUÇÕES CRÍTICAS — LEIA ANTES DE GERAR O JSON===\n\n${holeritesTxt}\n\n⚠️ REGRA HOLERITE × EXTRATO (aplica-se APENAS aos empregadores listados acima em CONTRACHEQUES):\n1. Para cada empregador com holerite: use salario_bruto para rendaComprovavel e salario_liquido_base para rendaLiquida. Crie uma fonte com mediaMensal = salario_bruto. NÃO use o depósito do extrato DESSE MESMO empregador (é o líquido pós-descontos). ATENÇÃO: salario_liquido_base = bruto − deduções legais (INSS, IRRF, VT, VA) SEM descontar consignados — os consignados entram em "comprometimentos".\n2. Para todos os OUTROS remetentes que aparecem no extrato (inclusive empregadores do cônjuge sem contracheque): USE o valor do extrato normalmente — crie fontes a partir de "entradas". Não exclua renda de co-compradores ou cônjuges.\n3. TODOS os compradores devem ter sua renda somada. Se há casal, a renda total = titular + cônjuge.\n\nCAMPO "fontes" — OBRIGATÓRIO PREENCHER:\nOs seguintes remetentes foram identificados nos extratos (TODOS devem aparecer em "fontes" se tiverem entradas >= R$200 em algum mês):\n${remListados||'(ver dados brutos acima)'}\n\nSe há QUALQUER entrada no array "entradas" dos dados extraídos acima, você DEVE criar entradas no array "fontes". O array "fontes" NUNCA pode ser retornado vazio quando existem créditos nos extratos.\nPara CADA remetente com entradas >= R$200 em qualquer mês: crie um objeto separado em "fontes" com o nome EXATO do remetente, tipo, mediaMensal e porMes. EXCEÇÃO: se esse remetente também aparece em "holerites", use o salario_bruto do holerite como mediaMensal (não o valor do extrato).\nProibido agrupar remetentes diferentes. Proibido retornar "fontes":[].\n\nCAMPO "apostas" — OBRIGATÓRIO se entradasBet > 0:\nPreencha o array "apostas" com um objeto por mês: {mes, entradas, saidas, saldo}. Inclua todos os meses do período, mesmo os sem apostas (zeros).\n\nBENEFÍCIOS SOCIAIS — REGRA CRÍTICA:\nSe nos dados extraídos houver qualquer entrada em "entradas_beneficio_social" (Bolsa Família, Bolsa Gás, Auxílio Brasil, BPC/LOAS, etc.):\n- NÃO inclua esses valores na rendaComprovavel nem em nenhuma fonte\n- Adicione ao array "excluidos" com relacao="beneficio_social"\n- Defina "temBeneficioSocial": true no JSON de saída\n- No "parecer" e na "conclusao" escreva OBRIGATORIAMENTE: "ATENÇÃO: Cliente é beneficiário de [nome do benefício]. A CEF NÃO APROVA crédito para beneficiários de programas sociais, independentemente da renda de outras fontes."\n- Classifique o risco como CRÍTICO\n\nCAMPO "conclusao" — OBRIGATÓRIO PREENCHER:\nEscreva SEMPRE 2 parágrafos: 1) renda total apurada, capacidade real de pagamento, composição das fontes; 2) veredito de risco e recomendação final para aprovação. Proibido retornar "conclusao":"" ou "conclusao":null.\n\nRetorne apenas o JSON completo.`;
-      raw=await streamCall(msgSintese,systemPrompt,32000,420000);
+      raw=await streamCallR(msgSintese,systemPrompt,32000,420000);
     }
     // Extrai JSON contando chaves — mais robusto que regex greedy
     function extractJSON(text){
@@ -1881,20 +1899,20 @@ Retorne JSON sem markdown:
       if(depth>0){
         let partial=text.slice(start);
         // Fecha arrays e objetos abertos
-        let d2=0,inS=false,es=false;
+        const pilha=[];let inS=false,es=false;
         for(const c of partial){
           if(es){es=false;continue;}
           if(c==='\\'&&inS){es=true;continue;}
           if(c==='"'){inS=!inS;continue;}
           if(inS)continue;
-          if(c==='{'||c==='[')d2++;
-          else if(c==='}'||c===']')d2--;
+          if(c==='{'||c==='[')pilha.push(c);
+          else if(c==='}'||c===']')pilha.pop();
         }
-        // Adiciona fechamentos faltantes
-        if(d2>0){
-          // Remove última vírgula pendente antes de fechar
-          partial=partial.replace(/,\s*$/,'');
-          for(let i=0;i<d2;i++) partial+='"}';
+        // Fecha na ordem certa: string aberta, depois cada ] ou } pendente
+        if(pilha.length){
+          if(inS)partial+='"';
+          partial=partial.replace(/([{,])\s*"[^"]*"\s*:?\s*$/,'$1').replace(/,\s*$/,'').replace(/:\s*$/,':null'); // chave sem valor sai; vírgula solta sai
+          for(let i=pilha.length-1;i>=0;i--) partial+=pilha[i]==='{'?'}':']';
           return partial;
         }
       }
