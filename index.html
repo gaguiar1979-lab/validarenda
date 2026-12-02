@@ -1806,7 +1806,7 @@ Retorne JSON sem markdown:
               fPartes.push(`[ARQUIVO ${fg.fileName} PARTE ${li+1}: SCAN DE ALTA RESOLUÇÃO — ~${Math.round(tokensEstimados/1000)}k tokens estimados, ultrapassa o limite do modelo. Reexporte o extrato em resolução menor (ex: PDF digital do app do banco, não foto/scan) ou divida em arquivos de até 5 páginas.]`);
               continue;
             }
-            const extRaw=await streamCallR(loteConteudo,sysExt,16000,240000,'claude-sonnet-5-5');
+            const extRaw=await streamCallR(loteConteudo,sysExt,6000,240000,'claude-sonnet-5-5');
             fPartes.push(extRaw);
             console.log(`✅ ${fg.fileName} parte ${li+1}/${fLotes.length} extraída`);
           }
