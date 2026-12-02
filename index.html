@@ -1796,12 +1796,15 @@ Retorne JSON sem markdown:
               console.warn(`⚠️ Lote ${li+1} de ${fg.fileName} sem PDF — pulando (separador isolado)`);
               continue;
             }
-            const totalB64Bytes=docsNeste.reduce((s,c)=>s+Math.round((c.source?.data?.length||0)*0.75),0);
-            const bppNeste=pgsNeste>0?totalB64Bytes/pgsNeste:totalB64Bytes;
-            // Estima tokens: bytes_raw × 0.514 (calibrado empiricamente: 37KB/pág → 19k tokens/pág)
-            const tokensEstimados=Math.round(totalB64Bytes*0.514);
+            // PDFs tipo 'document' custam ~1500 tok/pág (texto) — bem menos que imagens (~19k tok/pág).
+            // Usar bytes para PDFs superestimaria e ignoraria extratos digitais válidos.
+            // O limite de 35 pág/lote já garante max ~52k tokens para PDFs documento.
+            // Só aplica guard de bytes para lotes de imagem (scans enviados como type:'image').
+            const imagensNeste=loteConteudo.filter(c=>c.type==='image');
+            const totalB64Bytes=imagensNeste.reduce((s,c)=>s+Math.round((c.source?.data?.length||0)*0.75),0);
+            const tokensEstimados=imagensNeste.length>0?Math.round(totalB64Bytes*0.514):Math.round(pgsNeste*1500);
             if(tokensEstimados>150000){
-              // Ultrapassa ~150k tokens → estoura o contexto de 200k do modelo
+              // Ultrapassa ~150k tokens → estoura o contexto de 200k do modelo (só scans pesados chegam aqui)
               console.warn(`⚠️ Lote ${li+1} de ${fg.fileName} ignorado: ~${Math.round(tokensEstimados/1000)}k tokens estimados (limite ~150k). Reexporte em resolução menor.`);
               fPartes.push(`[ARQUIVO ${fg.fileName} PARTE ${li+1}: SCAN DE ALTA RESOLUÇÃO — ~${Math.round(tokensEstimados/1000)}k tokens estimados, ultrapassa o limite do modelo. Reexporte o extrato em resolução menor (ex: PDF digital do app do banco, não foto/scan) ou divida em arquivos de até 5 páginas.]`);
               continue;
