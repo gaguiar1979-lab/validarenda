@@ -210,6 +210,8 @@ app.post('/api/analyze-stream', (req, res) => {
     if (!payload) return res.status(400).json({ error: 'Payload não informado' });
 
     payload.stream = true;
+    // Desabilita extended thinking (claude-5 ativa por padrão; parser só lida com text_delta)
+    if (!payload.thinking) payload.thinking = { type: 'disabled' };
     const payloadStr = JSON.stringify(payload);
 
     res.setHeader('Content-Type', 'text/event-stream');
