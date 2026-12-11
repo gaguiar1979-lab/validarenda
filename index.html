@@ -986,7 +986,7 @@ async function analyze(){
     });
     // Limite por tipo: extratos têm muitas páginas (10-20/arquivo), então enviamos poucos como binário
     // e completamos com label de texto. Anthropic aceita no máximo 100 páginas por chamada.
-    const MAX_POR_TIPO={extrato:9,extrato_conjuge:9,rendimento:5,simulacao:1,certidao:3,rg:2,rg_conjuge:2,docs_cv:5};
+    const MAX_POR_TIPO={extrato:21,extrato_conjuge:21,rendimento:5,simulacao:1,certidao:3,rg:2,rg_conjuge:2,docs_cv:5};
     const tiposBinario=new Set(['extrato','extrato_conjuge','rendimento','simulacao','certidao','rg','rg_conjuge','docs_cv']);
     const tiposBinarioExtra=t=>t.endsWith('_extrato')||t.endsWith('_rg');
     // Labels descritivos para cônjuge
